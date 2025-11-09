@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Fusée Spatiale Deluxe</title>
+<style>
+body {margin:0;padding:0;height:100vh;overflow:hidden;font-family:Arial,sans-serif;background:linear-gradient(180deg,#000428,#004e92);color:white;}
+#gameContainer{position:relative;width:100%;height:100%;display:flex;justify-content:center;align-items:center;}
+canvas{background:radial-gradient(circle,#001a33,#000);border:3px solid #00d4ff;box-shadow:0 0 30px #00d4ff80;}
+#screen{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;background:#000000dd;z-index:10;}
+button{padding:12px 35px;margin:8px;font-size:20px;border:none;border-radius:50px;cursor:pointer;background:linear-gradient(135deg,#667eea,#764ba2);color:white;font-weight:bold;}
+input{padding:12px 20px;font-size:18px;border:2px solid #00d4ff;border-radius:25px;background:#ffffff22;color:white;text-align:center;}
+#scoreDisplay{position:absolute;top:20px;left:20px;font-size:24px;}
+#pauseBtn{position:absolute;top:20px;right:20px;display:none;}
+.podium{padding:15px;margin-top:15px;background:#ffffff22;border-radius:15px;}
+.podium ol{padding:0;list-style:none;}
+</style>
+</head>
+<body>
+<div id="gameContainer">
+  <div id="scoreDisplay" style="display:none;">Score: <span id="score">0</span></div>
+  <button id="pauseBtn" style="display:none;">⏸ Pause</button>
+  <div id="screen"><h1>🚀 Fusée Spatiale 🚀</h1><button id="startBtn">Démarrer</button></div>
+  <canvas id="game" width="600" height="800"></canvas>
+</div>
+
+<script>
+let screen=document.getElementById("screen");
+let canvas=document.getElementById("game");
+let ctx=canvas.getContext("2d");
+let scoreDisplay=document.getElementById("scoreDisplay");
+let pauseBtn=document.getElementById("pauseBtn");
+let scoreSpan=document.getElementById("score");
+
+let pseudo="", score=0, bestSolo=0, mode="solo", difficulty="easy";
+let gameRunning=false, gamePaused=false;
+let keys={}, particleList=[], lasers=[], asteroids=[], bonuses=[], iaPlayers=[];
+let asteroidSpawnTimer=0, asteroidSpawnInterval=60;
+let laserCooldown=0, nextBonusTrigger=100, BONUS_INTERVAL=100;
+let player={x:280,y:740,w:40,h:60,shield:false,laser:false};
+let bonusEndTime=0;
+let pauseMenuActive=false;
+
+// ===== SOUNDS =====
+const laserSound=new Audio("sounds/laser.mp3");
+const bonusSound=new Audio("sounds/bonus.mp3");
+const explosionSound=new Audio("sounds/explosion.mp3");
+const shieldSound=new Audio("sounds/shield.mp3");
+laserSound.volume=.6; bonusSound.volume=.9; explosionSound.volume=.9; shieldSound.volume=.8;
+
+// ===== EVENTS =====
+document.addEventListener("keydown",e=>{keys[e.code]=true;});
+document.addEventListener("keyup",e=>{keys[e.code]=false;});
+document.getElementById("startBtn").onclick=menuPseudo;
+pauseBtn.onclick=togglePause;
+
+// ===== PARTICULES =====
+function spawnParticles(x,y,color,size,count){for(let i=0;i<count;i++){particleList.push({x,y,dx:(Math.random()*2-1)*2,dy:(Math.random()*2-1)*2,life:30,size,color});}}
+function drawParticles(){particleList.forEach((p,i)=>{p.x+=p.dx; p.y+=p.dy; p.life--; ctx.globalAlpha=p.life/30; ctx.fillStyle=p.color; ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,Math.PI*2); ctx.fill(); ctx.globalAlpha=1; if(p.life<=0) particleList.splice(i,1);});}
+
+// ===== MENUS =====
+function menuPseudo(){screen.innerHTML=`<h1>🚀 Fusée Spatiale 🚀</h1><p>Entrez votre pseudo:</p><input id="pseudoInput" maxlength="15"/><button id="validatePseudo">Valider</button>`;
+document.getElementById("validatePseudo").onclick=()=>{pseudo=document.getElementById("pseudoInput").value||"Joueur"; menuMain();};}
+function menuMain(){screen.innerHTML=`<h1>🚀 Fusée Spatiale 🚀</h1><p>Bonjour ${pseudo}!</p><button id="soloBtn">Solo</button><button id="multiBtn">Multijoueur</button>`;
+document.getElementById("soloBtn").onclick=startSolo;
+document.getElementById("multiBtn").onclick=menuMulti;}
+function menuMulti(){screen.innerHTML=`<h1>🚀 Mode Multi</h1><p>Choisir difficulté IA</p><button id="easyBtn">Facile</button><button id="mediumBtn">Moyen</button><button id="hardBtn">Difficile</button>`;
+document.getElementById("easyBtn").onclick=()=>startMulti("easy");
+document.getElementById("mediumBtn").onclick=()=>startMulti("medium");
+document.getElementById("hardBtn").onclick=()=>startMulti("hard");}
+
+// ===== INIT GAME =====
+function startSolo(){mode="solo"; initGame();}
+function startMulti(diff){mode="multi"; difficulty=diff; initGame();}
+function initGame(){
+  screen.style.display="none"; score=0; scoreSpan.textContent=score;
+  asteroids=[]; bonuses=[]; particleList=[]; lasers=[]; iaPlayers=[];
+  player={x:280,y:740,w:40,h:60,shield:false,laser:false};
+  gameRunning=true; gamePaused=false; asteroidSpawnInterval=(mode==="multi"&&difficulty==="hard"?40:60);
+  scoreDisplay.style.display="block"; pauseBtn.style.display="block"; nextBonusTrigger=100;
+  if(mode==="multi") initIA(); requestAnimationFrame(update);
+}
+
+// ===== INIT IA =====
+function initIA(){
+  const colors=["#ff6b6b","#ffd93d","#6bcf7f","#a29bfe"];
+  const names=["Astro","Nova","Cosmos","Stellar"];
+  iaPlayers=[];
+  for(let i=0;i<4;i++){
+    iaPlayers.push({x:100+i*120,y:740,w:40,h:60,color:colors[i],name:names[i],alive:true,dx:0,speed:(difficulty==="hard"?5:(difficulty==="medium"?4:3)),shield:false,laser:false,score:0});
+  }
+}
+
+// ===== CONTROLES =====
+function movePlayer(){
+  if(keys.ArrowLeft&&player.x>0) player.x-=6;
+  if(keys.ArrowRight&&player.x+player.w<canvas.width) player.x+=6;
+  if(keys.ArrowUp&&player.y>0) player.y-=4;
+  if(keys.ArrowDown&&player.y+player.h<canvas.height) player.y+=4;
+  if(keys.Space&&player.laser&&laserCooldown<=0) shootLaser(player);
+}
+
+// ===== LASER & EXPLOSION =====
+function shootLaser(p){
+  laserCooldown=15; laserSound.currentTime=0; laserSound.play();
+  lasers.push({x:p.x+p.w/2,y:p.y,w:4,h:800});
+  asteroids.forEach((a,i)=>{if(hit(p,a)){explodeAsteroid(a.x+a.w/2,a.y+a.h/2); asteroids.splice(i,1); if(p===player) score+=10; else p.score+=10; scoreSpan.textContent=score;}});
+}
+function explodeAsteroid(x,y){for(let i=0;i<20;i++){particleList.push({x,y,dx:(Math.random()*2-1)*3,dy:(Math.random()*2-1)*3,life:30+Math.random()*10,size:2+Math.random()*3,color:["#ff4500","#ff8c00","#ff6347"][Math.floor(Math.random()*3)]});}}
+function drawLasers(){ctx.fillStyle="#ff0000"; lasers.forEach((l,i)=>{ctx.fillRect(l.x-l.w/2,l.y-l.h,l.w,l.h); if(l.y-l.h<0) lasers.splice(i,1);});}
+
+// ===== BONUS =====
+function useBonus(p,type){bonusSound.currentTime=0; bonusSound.play(); if(type==="shield"){shieldSound.currentTime=0; shieldSound.play(); p.shield=true; bonusEndTime=Date.now()+15000;} if(type==="laser"){p.laser=true; bonusEndTime=Date.now()+15000;} if(type==="score"){if(p===player) score+=100; else p.score+=100; scoreSpan.textContent=score;}}
+function spawnAsteroid(){let s=20+Math.random()*30; asteroids.push({x:Math.random()*(canvas.width-s),y:-s,w:s,h:s,speed:2+Math.random()*2+(score/500)});}
+function spawnBonus(){let type=["shield","laser","score"][Math.floor(Math.random()*3)]; let s=30; let icon=type==="shield"?"🛡️":type==="laser"?"🔫":"🏆"; bonuses.push({x:Math.random()*(canvas.width-s),y:-s,w:s,h:s,speed:3,type,icon});}
+
+// ===== DESSIN FUSÉE =====
+function drawRocket(p,isPlayer=true){
+  // corps fusée
+  ctx.fillStyle=isPlayer?"#00d4ff":p.color; ctx.strokeStyle="#87CEEB"; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(p.x+p.w/2,p.y); ctx.lineTo(p.x+p.w*0.9,p.y+p.h*0.4); ctx.lineTo(p.x+p.w*0.75,p.y+p.h); ctx.lineTo(p.x+p.w*0.25,p.y+p.h); ctx.lineTo(p.x+p.w*0.1,p.y+p.h*0.4); ctx.closePath(); ctx.fill(); ctx.stroke();
+  // cockpit
+  ctx.fillStyle="#87CEEB"; ctx.beginPath(); ctx.arc(p.x+p.w/2,p.y+p.h*0.35,p.w*0.15,0,Math.PI*2); ctx.fill();
+  // fusée style moteur
+  ctx.fillStyle="#ffaa00"; ctx.beginPath(); ctx.moveTo(p.x+p.w*0.25,p.y+p.h); ctx.lineTo(p.x+p.w*0.5,p.y+p.h+10+Math.random()*5); ctx.lineTo(p.x+p.w*0.75,p.y+p.h); ctx.closePath(); ctx.fill();
+  // bouclier
+  if(p.shield){let r=35+Math.sin(Date.now()/120)*3; ctx.strokeStyle="#00caff"; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(p.x+p.w/2,p.y+p.h/2,r,0,Math.PI*2); ctx.stroke();}
+}
+
+// ===== COLLISION =====
+function hit(a,b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;}
+
+// ===== IA =====
+function moveIA(){
+  iaPlayers.forEach(ai=>{
+    if(!ai.alive)return;
+    let closestBonus=null, minDist=Infinity;
+    bonuses.forEach(b=>{let dist=Math.abs(b.x-ai.x)+Math.abs(b.y-ai.y); if(dist<minDist){minDist=dist; closestBonus=b;}});
+    if(closestBonus){ai.dx=(closestBonus.x>ai.x)?1:-1;} else {if(difficulty==="hard"){if(Math.random()<0.02) ai.dx=Math.random()<0.5?-1:1;} else {if(Math.random()<0.01) ai.dx=Math.random()<0.5?-1:1;}}
+    ai.x+=ai.dx*ai.speed; ai.x=Math.max(0,Math.min(canvas.width-ai.w,ai.x));
+  });
+}
+
+// ===== UPDATE =====
+function update(){
+  if(!gameRunning||gamePaused)return;
+  ctx.clearRect(0,0,600,800);
+  // étoiles
+  ctx.fillStyle="white"; for(let i=0;i<40;i++){let x=(i*137)%600,y=((i*137+score*2)%800); ctx.fillRect(x,y,2,2);}
+  movePlayer(); if(laserCooldown>0) laserCooldown--;
+  spawnParticles(player.x+player.w/2,player.y+player.h,"#ffaa00",2,2); drawParticles(); drawLasers();
+  asteroidSpawnTimer++; if(asteroidSpawnTimer>=asteroidSpawnInterval){spawnAsteroid(); asteroidSpawnTimer=0;if(asteroidSpawnInterval>25) asteroidSpawnInterval-=0.4;}
+  if(score>=nextBonusTrigger){spawnBonus(); nextBonusTrigger+=BONUS_INTERVAL;}
+
+  asteroids.forEach((a,i)=>{a.y+=a.speed; if(a.y>800){asteroids.splice(i,1); if(player){score+=10; scoreSpan.textContent=score;}} ctx.fillStyle="#888"; ctx.beginPath(); ctx.arc(a.x+a.w/2,a.y+a.h/2,a.w/2,0,Math.PI*2); ctx.fill(); if(hit(player,a)){if(player.shield){spawnParticles(a.x,a.y,"#00caff",4,15); asteroids.splice(i,1);}else endGame();}});
+  bonuses.forEach((b,i)=>{b.y+=b.speed; ctx.font="28px Arial"; ctx.fillText(b.icon,b.x,b.y+b.h); if(hit(player,b)){useBonus(player,b.type); bonuses.splice(i,1);}});
+  drawRocket(player,true);
+  moveIA(); iaPlayers.forEach(ai=>{if(!ai.alive)return; drawRocket(ai,false); asteroids.forEach(a=>{if(hit(ai,a)){if(ai.shield){spawnParticles(a.x,a.y,"#00caff",4,15); a.y=9999;}else ai.alive=false;}});});
+  scoreSpan.textContent=score;
+  requestAnimationFrame(update);
+}
+
+// ===== PAUSE =====
+function togglePause(){
+  gamePaused=!gamePaused;
+  if(gamePaused){
+    pauseBtn.textContent="▶ Reprendre";
+    screen.style.display="flex";
+    screen.innerHTML=`<h1>⏸ Pause ⏸</h1><button onclick="resumeGame()">Reprendre</button><button onclick="menuMain()">Menu</button>`;
+  } else {resumeGame();}
+}
+function resumeGame(){screen.style.display="none"; pauseBtn.textContent="⏸ Pause"; gamePaused=false; requestAnimationFrame(update);}
+
+function endGame(){gameRunning=false; screen.style.display="flex"; let podiumHTML=`<h1>🏁 Fin de partie 🏁</h1>`;
+if(mode==="solo"){if(score>bestSolo){bestSolo=score; podiumHTML+=`<p>NEW RECORD: ${score}</p>`;} else podiumHTML+=`<p>Score: ${score}</p>`;} else {
+  iaPlayers.sort((a,b)=>b.score-a.score); podiumHTML+=`<div class="podium"><ol>`;
+  iaPlayers.forEach(ai=>{podiumHTML+=`<li>${ai.name}: ${ai.score}</li>`;}); podiumHTML+=`<li>${pseudo}: ${score}</li></ol></div>`;}
+  podiumHTML+=`<button onclick="menuMain()">Menu</button>`;
+  screen.innerHTML=podiumHTML;
+}
+</script>
+</body>
+</html>
